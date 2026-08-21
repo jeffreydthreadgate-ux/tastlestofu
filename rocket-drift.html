@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Rocket Drift</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background: radial-gradient(ellipse at center, #0d1128 0%, #000000 100%);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    min-height:100vh; font-family: 'Segoe UI', Arial, sans-serif; color:#fff;
+    overflow:hidden;
+  }
+  h1 { margin-bottom:10px; letter-spacing:3px; font-weight:300; color:#8ec9ff; text-shadow:0 0 12px rgba(142,201,255,0.6); }
+  #wrap { position:relative; }
+  canvas {
+    background:#05061a;
+    border-radius:8px;
+    box-shadow: 0 0 40px rgba(80,120,255,0.35), inset 0 0 60px rgba(0,0,0,0.6);
+    display:block;
+    touch-action: manipulation;
+  }
+  #hud {
+    position:absolute; top:16px; left:0; right:0;
+    text-align:center; font-size:32px; font-weight:bold;
+    color:#fff; text-shadow:0 2px 6px rgba(0,0,0,0.8);
+    pointer-events:none;
+  }
+  #overlay {
+    position:absolute; inset:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(3,4,16,0.72); border-radius:8px;
+    text-align:center; padding:20px;
+  }
+  #overlay h2 { font-size:26px; margin-bottom:8px; color:#8ec9ff; }
+  #overlay p { font-size:14px; opacity:0.8; margin-bottom:18px; max-width:280px; line-height:1.5; }
+  #best { font-size:13px; opacity:0.6; margin-top:6px; }
+  button {
+    background: linear-gradient(180deg,#5b7fff,#3b58d6);
+    border:none; color:#fff; padding:12px 28px; border-radius:24px;
+    font-size:15px; font-weight:600; cursor:pointer; letter-spacing:1px;
+    box-shadow:0 4px 14px rgba(59,88,214,0.5);
+  }
+  button:hover { filter:brightness(1.1); }
+  footer { margin-top:14px; font-size:12px; opacity:0.5; }
+</style>
+</head>
+<body>
+<h1>ROCKET DRIFT</h1>
+<div id="wrap">
+  <canvas id="game" width="400" height="600"></canvas>
+  <div id="hud">0</div>
+  <div id="overlay">
+    <h2>🚀 Rocket Drift</h2>
+    <p>Guide your rocket through the asteroid field. Tap, click, or press Space to thrust upward — gravity pulls you back down. Don't crash!</p>
+    <button id="startBtn">Launch</button>
+    <div id="best">Best: 0</div>
+  </div>
+</div>
+<footer>Tap / Click / Space to thrust</footer>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const hud = document.getElementById('hud');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+const bestEl = document.getElementById('best');
+
+const W = canvas.width, H = canvas.height;
+
+let best = 0;
+try { best = parseInt(sessionStorage === undefined ? 0 : 0) || 0; } catch(e) { best = 0; }
+let bestScore = 0; // in-memory only (no persistent storage)
+
+const GRAVITY = 0.32;
+const THRUST = -6.6;
+const OBSTACLE_GAP = 165;
+const OBSTACLE_WIDTH = 62;
+const OBSTACLE_SPEED = 2.6;
+const SPAWN_INTERVAL = 105;
+
+let rocket, obstacles, frame, score, gameOver, running, stars, particles;
+
+function resetGame() {
+  rocket = { x: 90, y: H/2, vy: 0, radius: 14, angle: 0 };
+  obstacles = [];
+  particles = [];
+  frame = 0;
+  score = 0;
+  gameOver = false;
+  running = true;
+  hud.textContent = '0';
+}
+
+function initStars() {
+  stars = [];
+  for (let i=0; i<70; i++) {
+    stars.push({
+      x: Math.random()*W,
+      y: Math.random()*H,
+      r: Math.random()*1.6 + 0.4,
+      speed: Math.random()*0.6 + 0.15,
+      tw: Math.random()*Math.PI*2
+    });
+  }
+}
+initStars();
+
+function spawnObstacle() {
+  const margin = 60;
+  const centerY = margin + Math.random() * (H - margin*2 - OBSTACLE_GAP) + OBSTACLE_GAP/2;
+  obstacles.push({
+    x: W + OBSTACLE_WIDTH,
+    centerY: centerY,
+    passed: false
+  });
+}
+
+function thrust() {
+  if (!running) return;
+  rocket.vy = THRUST;
+  for (let i=0;i<6;i++){
+    particles.push({
+      x: rocket.x - 10, y: rocket.y + 6,
+      vx: -Math.random()*2 - 1.5,
+      vy: (Math.random()-0.5)*2,
+      life: 20 + Math.random()*10,
+      maxLife: 30,
+      size: Math.random()*3+1.5
+    });
+  }
+}
+
+function handleInput(e) {
+  if (e) e.preventDefault();
+  if (gameOver) return; // handled by button
+  if (!running) return;
+  thrust();
+}
+
+startBtn.addEventListener('click', () => {
+  overlay.style.display = 'none';
+  resetGame();
+  loop();
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (overlay.style.display !== 'none' && overlay.style.display !== '') {
+      // start via space too
+      overlay.style.display = 'none';
+      resetGame();
+      loop();
+    } else {
+      handleInput();
+    }
+  }
+});
+canvas.addEventListener('mousedown', handleInput);
+canvas.addEventListener('touchstart', handleInput, {passive:false});
+
+function drawRocket() {
+  ctx.save();
+  ctx.translate(rocket.x, rocket.y);
+  const ang = Math.max(-0.5, Math.min(0.9, rocket.vy * 0.06));
+  ctx.rotate(ang);
+
+  // flame
+  ctx.beginPath();
+  ctx.moveTo(-14, -5);
+  ctx.lineTo(-26 - Math.random()*6, 0);
+  ctx.lineTo(-14, 5);
+  ctx.closePath();
+  const flameGrad = ctx.createLinearGradient(-26,0,-14,0);
+  flameGrad.addColorStop(0, 'rgba(255,180,60,0)');
+  flameGrad.addColorStop(1, '#ffb43c');
+  ctx.fillStyle = flameGrad;
+  ctx.fill();
+
+  // body
+  ctx.beginPath();
+  ctx.moveTo(16, 0);
+  ctx.lineTo(-8, -9);
+  ctx.quadraticCurveTo(-16, 0, -8, 9);
+  ctx.closePath();
+  const bodyGrad = ctx.createLinearGradient(-8,0,16,0);
+  bodyGrad.addColorStop(0, '#7ea6ff');
+  bodyGrad.addColorStop(1, '#e8f1ff');
+  ctx.fillStyle = bodyGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#2b3d7a';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // window
+  ctx.beginPath();
+  ctx.arc(4, 0, 3.2, 0, Math.PI*2);
+  ctx.fillStyle = '#1a2550';
+  ctx.fill();
+
+  // fins
+  ctx.beginPath();
+  ctx.moveTo(-6,-8); ctx.lineTo(-14,-15); ctx.lineTo(-4,-6); ctx.closePath();
+  ctx.fillStyle = '#4a63c9'; ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-6,8); ctx.lineTo(-14,15); ctx.lineTo(-4,6); ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawObstacle(o) {
+  const topH = o.centerY - OBSTACLE_GAP/2;
+  const botY = o.centerY + OBSTACLE_GAP/2;
+  const botH = H - botY;
+
+  function drawAsteroidField(x, y, w, h) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    const grad = ctx.createLinearGradient(x,0,x+w,0);
+    grad.addColorStop(0, '#4a4360');
+    grad.addColorStop(0.5, '#6b6088');
+    grad.addColorStop(1, '#3d3752');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x,y,w,h);
+    // craters
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    const seed = Math.floor(x*7 + y*3);
+    for (let i=0;i<6;i++){
+      const cx = x + ((seed*13+i*37)%w);
+      const cy = y + ((seed*29+i*53)%Math.max(h,1));
+      const r = 4 + (i%3)*3;
+      ctx.beginPath();
+      ctx.arc(cx,cy,r,0,Math.PI*2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x,y,w,h);
+    ctx.restore();
+  }
+
+  if (topH > 0) drawAsteroidField(o.x, 0, OBSTACLE_WIDTH, topH);
+  if (botH > 0) drawAsteroidField(o.x, botY, OBSTACLE_WIDTH, botH);
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0, '#0a0e2e');
+  g.addColorStop(1, '#050615');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,H);
+
+  for (const s of stars) {
+    s.tw += 0.05;
+    const alpha = 0.5 + Math.sin(s.tw)*0.5;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+    ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(2)})`;
+    ctx.fill();
+    if (running) {
+      s.x -= s.speed;
+      if (s.x < 0) { s.x = W; s.y = Math.random()*H; }
+    }
+  }
+}
+
+function drawParticles() {
+  for (let i=particles.length-1; i>=0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.life--;
+    if (p.life <= 0) { particles.splice(i,1); continue; }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * (p.life/p.maxLife), 0, Math.PI*2);
+    ctx.fillStyle = `rgba(255,180,80,${(p.life/p.maxLife*0.8).toFixed(2)})`;
+    ctx.fill();
+  }
+}
+
+function checkCollision(o) {
+  const topH = o.centerY - OBSTACLE_GAP/2;
+  const botY = o.centerY + OBSTACLE_GAP/2;
+  const rx = rocket.x, ry = rocket.y, rr = rocket.radius;
+
+  if (rx + rr > o.x && rx - rr < o.x + OBSTACLE_WIDTH) {
+    if (ry - rr < topH || ry + rr > botY) return true;
+  }
+  return false;
+}
+
+function update() {
+  frame++;
+  rocket.vy += GRAVITY;
+  rocket.y += rocket.vy;
+
+  if (frame % SPAWN_INTERVAL === 0) spawnObstacle();
+
+  for (let i = obstacles.length-1; i>=0; i--) {
+    const o = obstacles[i];
+    o.x -= OBSTACLE_SPEED;
+
+    if (!o.passed && o.x + OBSTACLE_WIDTH < rocket.x) {
+      o.passed = true;
+      score++;
+      hud.textContent = score;
+    }
+    if (checkCollision(o)) endGame();
+    if (o.x < -OBSTACLE_WIDTH) obstacles.splice(i,1);
+  }
+
+  if (rocket.y - rocket.radius < 0) {
+    rocket.y = rocket.radius;
+    rocket.vy = 0;
+  }
+  if (rocket.y + rocket.radius > H) {
+    rocket.y = H - rocket.radius;
+    endGame();
+  }
+}
+
+function endGame() {
+  if (gameOver) return;
+  gameOver = true;
+  running = false;
+  if (score > bestScore) bestScore = score;
+  setTimeout(() => {
+    overlay.style.display = 'flex';
+    overlay.querySelector('h2').textContent = 'Crashed!';
+    overlay.querySelector('p').textContent = `You scored ${score} gate${score===1?'':'s'}. Ready for another run?`;
+    startBtn.textContent = 'Try Again';
+    bestEl.textContent = `Best: ${bestScore}`;
+  }, 400);
+}
+
+function render() {
+  drawBackground();
+  for (const o of obstacles) drawObstacle(o);
+  drawParticles();
+  drawRocket();
+
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(0,0,W,H);
+  }
+}
+
+function loop() {
+  if (running) update();
+  render();
+  if (running || !gameOver) {
+    if (running) requestAnimationFrame(loop);
+    else render();
+  }
+}
+
+// initial idle render behind the start overlay
+resetGame();
+running = false;
+render();
+</script>
+</body>
+</html>
